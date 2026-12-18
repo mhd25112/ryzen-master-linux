@@ -1,135 +1,181 @@
-#!/usr/bin/env python3
-"""Build a local Ryzen Master Linux Debian package directly from AMD's verified installer."""
+"""Build the Linux desktop package and native stress worker."""
 
 import argparse
 import hashlib
 import json
-from pathlib import Path
+import marshal
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
-import PySide6
-import shiboken6
-import extract
-import resources
-import adapt
-import native_build as native
-
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE / "app"))
-import stress
-
-MSI = "e2f357000f32e68a24c737f4ae3e6e53a2b5589d6715560eb35e9c7b7c1533ae"
-NESTED = "8ca6e8977bfc7b80fa399649e7383fe5433a969f741e6a097754412bce3699a3"
+SRC = Path(__file__).resolve().parent
+NAME = "ryzen-master-linux"
+VERSION = "3.1.2.5621-5"
+ID = "local.ryzenmaster.Linux"
 
 
-def digest(path):
-    with path.open("rb") as src:
-        return hashlib.file_digest(src, "sha256").hexdigest()
-
-
-def verify(path, expected):
-    if digest(path) != expected:
-        raise ValueError(f"SHA-256 mismatch in {path.name}")
-
-
-def create_appdir(installer, tmp):
-    if PySide6.__version__ != "6.11.1" or shiboken6.__version__ != "6.11.1":
-        raise ValueError("Use PySide6-Essentials and shiboken6 version 6.11.1")
-    payload = tmp / "payload"
-    print("Checking and extracting the installer", flush=True)
-    extract.extract(installer, payload)
-    name = "AMD Ryzen Master.msi"
-    verify(payload / name, MSI)
-    inner = payload / "files/Packages" / name
-    verify(inner, NESTED)
-    subprocess.run(
-        ["msiextract", "-C", str(payload / "program"), str(inner)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
-    windows = payload / "program/Program Files 64/AMD/RyzenMaster/bin"
-    original = tmp / "amd"
-    resources.unpack(windows / "AMD Ryzen Master.exe", original)
-    if (len(list(original.rglob("*.qml"))), len(list(original.rglob("*.png")))) != (106, 120):
-        raise RuntimeError("Incomplete Qt resource tree")
-    root = tmp / "AppDir"
-    pkg = root / "usr/lib/ryzen-master"
-    adapt.adapt(original, tmp / "stage", pkg)
-    shutil.copy2(HERE / "app/README.md", pkg)
-    (pkg / "stress").mkdir()
-    for filename, h in stress.EXPECTED.items():
-        verify(windows / filename, h)
-        shutil.copy2(windows / filename, pkg / "stress")
-    record = {
-        "sha256": {
-            "amd_ryzen_master_3.1.2.5621.exe": extract.AMD_SHA,
-            name: MSI,
-            "Packages/" + name: NESTED,
-            "AMD Ryzen Master.exe": resources.UI_SHA,
-            **stress.EXPECTED,
-            "ryzen.rcc": digest(pkg / "ryzen.rcc"),
-            "sources.json": digest(pkg / "sources.json"),
-        },
-        "original_files": {"Qml": 106, "Img": 120},
-        "zensmu": {
-            "source": "https://github.com/brauliobo/zensmu/tree/v0.13.9",
-            "runtime": "/usr/bin/zensmu",
-            "integration": "Linux Qt adaptation. Uses the separate ZenSMU CLI for hardware access, tests and recording.",
-        },
-        "resources": json.loads((pkg / "sources.json").read_text()),
-    }
-    (pkg / "provenance.json").write_text(json.dumps(record, indent=2) + "\n")
-    docs = root / "usr/share/doc/ryzen-master"
-    shutil.copytree(HERE / "licenses", docs)
-    for f in ["License.docx", "NOTICE.txt", "Readme.rtf"]:
-        shutil.copy2(windows.parent / f, docs)
-    shutil.copy2(windows / "NOTICE.txt", docs / "bin-NOTICE.txt")
-    for lic in ["GPL-3", "LGPL-3"]:
-        shutil.copy2(Path("/usr/share/common-licenses") / lic, docs)
-    for m in [PySide6, shiboken6]:
-        src = Path(m.__file__).resolve().parent
-        shutil.copytree(
-            src,
-            root / "usr/lib/python" / src.name,
-            symlinks=True,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+def freeze(dest, temp):
+    if sys.version_info[:2] != (3, 14):
+        raise RuntimeError("Build with /usr/bin/python3 (3.14) on Pop!_OS 26.04")
+    entries = []
+    with (temp / "frozen.h").open("w") as out:
+        for name in ("sensors", "stress", "tuning", "zen", "ram", "main"):
+            data = (SRC / "app" / (name + ".py")).read_text()
+            code = marshal.dumps(compile(data, "ryzen-master/" + name + ".py", "exec"))
+            module = "ryzen_master_app" if name == "main" else name
+            out.write(f"static const unsigned char frozen_{module}[] = {{\n")
+            for i in range(0, len(code), 32):
+                out.write(",".join(str(n) for n in code[i : i + 32]) + ",\n")
+            out.write("};\n")
+            entries.append(f'{{"{module}", frozen_{module}, sizeof(frozen_{module}), 0}},')
+        out.write(
+            "static const struct _frozen modules[] = {\n"
+            + "\n".join(entries)
+            + "\n{NULL,NULL,0,0}};\n"
         )
-        dist = "shiboken6" if m is shiboken6 else "pyside6_essentials"
-        for d in src.parent.glob(dist + "-6.11.1.dist-info"):
-            shutil.copytree(d, root / "usr/lib/python" / d.name)
-    return root
+    flags = subprocess.check_output(
+        ["/usr/bin/python3-config", "--embed", "--cflags", "--ldflags"], text=True
+    ).split()
+    subprocess.run(
+        [
+            "gcc",
+            "-O2",
+            "-fstack-protector-strong",
+            "-D_FORTIFY_SOURCE=3",
+            "-fPIE",
+            "-pie",
+            "-Wl,-z,relro,-z,now",
+            "-s",
+            "-I",
+            str(temp),
+            str(SRC / "native.c"),
+            "-o",
+            str(dest),
+            *flags,
+        ],
+        check=True,
+    )
+
+
+def package(root, output):
+    installed = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+    control = root / "DEBIAN"
+    control.mkdir()
+    (control / "control").write_text(f"""Package: {NAME}
+Version: {VERSION}
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: mhd25112 <31133219+mhd25112@users.noreply.github.com>
+Homepage: https://github.com/mhd25112/ryzen-master-linux
+Installed-Size: {(installed + 1023) // 1024}
+Depends: libc6 (>= 2.34), libpython3.14, python3-pyside6.qtquick, python3-pyside6.qtquickcontrols2, python3-pyside6.qtqml, python3-pyside6.qtgui, qml6-module-qtquick, qml6-module-qtquick-window, qml6-module-qtquick-layouts, qml6-module-qtquick-controls, qml6-module-qtquick-templates, qml6-module-qtquick-dialogs, qml6-module-qtqml-workerscript, qt6-svg-plugins, libqt6waylandclient6, pkexec
+Suggests: zensmu (>= 0.13.9)
+Description: Ryzen Master monitoring and tuning for Linux
+ Live metrics, Curve Optimizer, PBO, DDR5 timings, profiles, recordings
+ and native CPU and memory checks for Ryzen desktops.
+ Requires ZenSMU and its kernel driver for firmware controls.
+""")
+    with (control / "md5sums").open("w") as out:
+        for p in sorted((root / "usr").rglob("*")):
+            if p.is_file() and not p.is_symlink():
+                with p.open("rb") as f:
+                    h = hashlib.file_digest(f, "md5").hexdigest()
+                out.write(f"{h}  {p.relative_to(root)}\n")
+    subprocess.run(
+        [
+            "dpkg-deb",
+            "--root-owner-group",
+            "-Zzstd",
+            "-z7",
+            "--threads-max=3",
+            "--build",
+            str(root),
+            str(output),
+        ],
+        check=True,
+    )
+
+
+def copy_ui(folder):
+    # Only include application sources, even in a checkout with local build artefacts.
+    for pattern in ("*.qml", "*.js", "icons/*.svg"):
+        for source in sorted((SRC / "qml").glob(pattern)):
+            dest = folder / source.relative_to(SRC / "qml")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_symlink():
+                raise ValueError(source)
+            shutil.copyfile(source, dest)
+
+
+def build(root, tmp):
+    app = root / "usr/lib/ryzen-master"
+    binary = root / "usr/bin/ryzen-master"
+    app.mkdir(parents=True)
+    binary.parent.mkdir(parents=True)
+    freeze(binary, tmp)
+    subprocess.run(
+        [
+            "gcc",
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fstack-protector-strong",
+            "-D_FORTIFY_SOURCE=3",
+            "-fPIE",
+            "-pie",
+            "-Wl,-z,relro,-z,now",
+            "-pthread",
+            "-s",
+            str(SRC / "stress.c"),
+            "-o",
+            str(app / "rm-stress"),
+        ],
+        check=True,
+    )
+    subprocess.run([app / "rm-stress", "--self-test"], check=True)
+    copy_ui(app / "qml")
+    shutil.copyfile(SRC / "app/README.md", app / "README.md")
+    (app / "version").write_text(VERSION + "\n")
+    docs = root / "usr/share/doc" / NAME
+    docs.mkdir(parents=True)
+    for file in ("COMPONENTS.md", "ZenSMU-LICENSE"):
+        shutil.copyfile(SRC / "licenses" / file, docs / file)
+    entry = root / "usr/share/applications" / (ID + ".desktop")
+    entry.parent.mkdir(parents=True)
+    shutil.copyfile(SRC / entry.name, entry)
+    subprocess.run(["desktop-file-validate", entry], check=True)
+    icon = root / "usr/share/icons/hicolor/scalable/apps" / (ID + ".svg")
+    icon.parent.mkdir(parents=True)
+    shutil.copyfile(app / "qml/icons/app.svg", icon)
+    hashes = {}
+    for path in sorted((root / "usr").rglob("*")):
+        if path.is_file():
+            hashes[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (app / "provenance.json").write_text(
+        json.dumps({"version": VERSION, "sha256": hashes}, indent=2) + "\n"
+    )
+    for path in root.rglob("*"):
+        path.chmod(0o755 if path.is_dir() or path in (binary, app / "rm-stress") else 0o644)
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("installer", type=Path)
-    ap.add_argument("--out", type=Path, default=Path("dist"))
-    ap.add_argument("--work", type=Path, default=Path("build"))
-    ap.add_argument("--inspect", type=Path, help="New directory to hold both resource trees")
-    ap.add_argument("--keep", type=Path, help="New directory to hold the extracted Debian package")
-    args = ap.parse_args()
-    for path in [args.keep, args.inspect]:
-        if path and path.exists():
-            raise FileExistsError(path)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=SRC / "dist")
+    args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    args.work.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=args.work.resolve()) as d:
-        tmp = Path(d)
-        base = create_appdir(args.installer.resolve(), tmp)
-        root = tmp / "package"
-        native.populate(root, base, tmp)
-        name = f"{native.NAME}_{native.VERSION}_amd64.deb"
-        native.package(root, tmp / name)
-        shutil.move(tmp / name, args.out / name)
-        if args.inspect:
-            shutil.copytree(tmp / "amd", args.inspect / "amd")
-            shutil.copytree(tmp / "stage", args.inspect / "linux")
-        if args.keep:
-            shutil.move(root, args.keep)
-        print(digest(args.out / name), args.out / name)
+    target = args.out / f"{NAME}_{VERSION}_amd64.deb"
+    with tempfile.TemporaryDirectory(dir=args.out) as folder:
+        tmp = Path(folder)
+        root = tmp / "root"
+        build(root, tmp)
+        package(root, tmp / target.name)
+        (tmp / target.name).replace(target)
+    print(hashlib.sha256(target.read_bytes()).hexdigest(), target)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Using Ryzen Master on Linux
 
-This independent Linux port uses the interface extracted from AMD Ryzen Master 3.1.2.5621. It runs as a desktop application on Pop!_OS 26.04. Find **AMD Ryzen Master** in the COSMIC app library or run `ryzen-master`. The installed executable lives at `/usr/bin/ryzen-master`. It includes the Linux host code and loads its own Qt libraries, the ported AMD interface and the original stress engine from `/usr/lib/ryzen-master`.
+Open **AMD Ryzen Master** in your application menu or run `ryzen-master`. The desktop uses the system Qt libraries and a native Linux executable at `/usr/bin/ryzen-master`. It works without a Windows installation or installer. AMD does not maintain this project.
 
 ## Check the driver
 
@@ -45,7 +45,7 @@ Profile files, recordings, native test reports and diagnostics are in the corres
 
 ## Tuning RAM
 
-Open **Tuning → RAM**. This page reuses the [RAM editor in AMD Ryzen Master 3.1.2](https://docs.amd.com/r/en-US/68886-ryzen-master-user-guide/RAM?contentId=~ktpheNa6lFEBY_zzqOixQ) from the supplied installer. On the tested 9800X3D and MSI MPG B650I EDGE WIFI, 30 controls passed a read-only check. The set includes memory clock, primary, secondary and turnaround timings, DDR5 Nitro and power down. The OS-reported capacity is usable memory. Voltage, fabric clock and controller clock appear as readings. This build does not switch EXPO, change voltage, force fabric or controller ratios, or use raw register writes.
+Open **Tuning → RAM**. On the tested 9800X3D and MSI MPG B650I EDGE WIFI, 30 controls passed a read-only check. The set includes memory clock, primary, secondary and turnaround timings, DDR5 Nitro and power down. The OS-reported capacity is usable memory. Voltage, fabric clock and controller clock appear as readings. This build does not switch EXPO, change voltage, force fabric or controller ratios, or use raw register writes.
 
 The editor matches firmware AOD parameter IDs, names, values and allowed steps to readings from both DDR5 channels. If either channel is unavailable, the page blocks edits. A field is omitted when its current firmware value disagrees with either channel. **Verify RAM** previews the current values. The terminal equivalent is `ryzen-master --check-ram`. Neither action writes a setting.
 
@@ -69,16 +69,18 @@ Only **Apply to firmware** submits reviewed fields through ZenSMU’s AOD path w
 
 ## Stress testing
 
-AMD’s original Stress.exe and its five DLLs run through Steam Proton Experimental or Wine inside Bubblewrap. **Settings → General** sets the label and CPU range. **Stress Test** opens AMD’s workload and duration dialog. The default range is all online logical CPUs. Save work before starting. Use **Stop test** to end a run.
+Use **Stress Test** to select CPU, RAM or both, the logical CPU range and a duration of 1 to 600 seconds. **Settings → General** also lets you label a run. Save work before starting. **Stop test** ends the run.
 
-The app asks the process to stop if a Tctl sample is missing or at least 85 °C, or if the workload times out. This is an independent application cutoff. It cannot prevent a spike or a crash. **Results** keeps the last 100 tests, including the latest available firmware snapshot, power profile, peak Tctl and mean sampled peak clock. The measurements include Wine startup. A zero return code does not establish stability. A short single-thread AMD CPU run was tested during development. The native test interface and stop conditions were exercised with simulated test results. Live firmware writes, rollback and native stress workloads remain unverified.
+The native worker checks reversible integer and floating-point calculations and verifies changing memory patterns. It uses one worker per selected logical CPU in the process affinity mask. RAM and mixed runs allocate up to 32 MiB per worker and 512 MiB total. The separate ZenSMU stability tools support core cycling and larger DRAM tests.
+
+The app stops a workload when a Tctl sample is missing, the reading reaches 85 °C, or the run times out. This cannot prevent a spike or crash. **Results** keeps the last 100 tests with their latest CPU snapshot, power profile, peak Tctl and mean sampled peak clock. A completed run cannot establish stability. The new checks differ from AMD’s previous workload, so historical results should be compared within each engine.
 
 ## Storage and maintenance
 
-- Profiles, results and CSV exports use `~/.local/state/ryzen-master-5621/` by default. The isolated Wine cache uses `~/.cache/ryzen-master-5621/`. Both respect XDG overrides.
+- Profiles, results and CSV exports use `~/.local/state/ryzen-master-5621/` by default. The app respects `XDG_STATE_HOME` and keeps existing profiles across upgrades.
 - Check the package with `dpkg -V ryzen-master-linux zensmu`. Check the driver after kernel updates with `zensmu driver status`. The kernel headers must match the running kernel for DKMS rebuilds.
 - If a menu launch works but authentication fails from a restricted terminal, start the app directly from the COSMIC app library. The GUI has no privileges, and system authorization is required for writes.
 - To remove the desktop application, use `sudo apt remove ryzen-master-linux`. The driver package is separate. Removing it with `sudo apt remove zensmu` invokes its own DKMS removal hook and affects other applications using that driver.
-- The installed provenance file is `/usr/lib/ryzen-master/provenance.json`. It identifies both MSI layers, the original AMD executable, and each original and ported resource. The original notices and license are in `/usr/share/doc/ryzen-master-linux/`.
+- The installed provenance file is `/usr/lib/ryzen-master/provenance.json`. It lists SHA-256 checksums for the native binaries, interface sources and other installed assets. Component notices are in `/usr/share/doc/ryzen-master-linux/`.
 
 Firmware on the test system rejected Curve Shaper with `UNKNOWN_CMD`. Curve Optimizer returned readings for all eight cores. This build excludes automatic undervolt sweeps, boot-time tuning, direct voltage and memory register writes, and network exporters. The ZenSMU driver supplies hardware access on Linux.

@@ -1,44 +1,67 @@
-"""Verify the unpacked binary resources of a Linux build against both inspection trees."""
+"""Audit the packaged native application and compare it to the checkout."""
 
-import hashlib, json, sys
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
-root = Path(sys.argv[1]).resolve()
-trees = Path(sys.argv[2]).resolve()
-sys.path.insert(0, str(root / "usr/lib/ryzen-master/python"))
-from PySide6.QtCore import QResource, QFile, QIODevice
+SRC = Path(__file__).resolve().parents[1]
+APP = Path("usr/lib/ryzen-master")
+BIN = Path("usr/bin/ryzen-master")
+WORKER = APP / "rm-stress"
+ID = "local.ryzenmaster.Linux"
 
-app = root / "usr/lib/ryzen-master"
-m = json.loads((app / "provenance.json").read_text())
-sha = lambda data: hashlib.sha256(data).hexdigest()
-for path in [
-    root / "usr/bin/ryzen-master",
-    app / "ryzen.rcc",
-    app / "sources.json",
-    *(app / "stress").glob("*"),
-]:
-    if sha(path.read_bytes()) != m["sha256"][path.name]:
-        raise ValueError(path)
-assert m["resources"] == json.loads((app / "sources.json").read_text())
-assert QResource.registerResource(str(app / "ryzen.rcc"))
-same = changed = added = 0
-for name, record in m["resources"].items():
-    src, linux = trees / "amd" / name, trees / "linux" / name
-    if record["amd_sha256"] is None:
-        assert not src.exists()
-        added += 1
-    else:
-        assert sha(src.read_bytes()) == record["amd_sha256"], name
-        if record["amd_sha256"] == record["linux_sha256"]:
-            same += 1
-        else:
-            changed += 1
-    f = QFile(":/" + name)
-    assert f.open(QIODevice.ReadOnly)
-    data = bytes(f.readAll())
-    f.close()
-    assert data == linux.read_bytes() and sha(data) == record["linux_sha256"], name
-assert same + changed == 226 and added == 3
-print(
-    f"Verified {same + changed + added} Qt resources. {same} unchanged, {changed} modified, {added} new."
-)
+
+def verify(deb):
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        subprocess.run(["dpkg-deb", "-x", deb, folder], check=True)
+        payload = {f.relative_to(root) for f in root.rglob("*") if f.is_file()}
+        assert not any(f.is_symlink() for f in root.rglob("*"))
+        native = {BIN, WORKER}
+        manifest = APP / "provenance.json"
+        record = json.loads((root / manifest).read_text())
+        expected_version = subprocess.check_output(
+            ["dpkg-deb", "-f", deb, "Version"], text=True
+        ).strip()
+        assert (
+            expected_version == record["version"] == (root / APP / "version").read_text().strip()
+        )
+        sources = {
+            APP / "README.md": SRC / "app/README.md",
+            Path("usr/share/applications") / (ID + ".desktop"): SRC / (ID + ".desktop"),
+            Path("usr/share/icons/hicolor/scalable/apps") / (ID + ".svg"): SRC
+            / "qml/icons/app.svg",
+        }
+        for file in ("COMPONENTS.md", "ZenSMU-LICENSE"):
+            sources[Path("usr/share/doc/ryzen-master-linux") / file] = SRC / "licenses" / file
+        for path in (SRC / "qml").rglob("*"):
+            if path.is_file() and path.suffix in {".qml", ".js", ".svg"}:
+                sources[APP / path.relative_to(SRC)] = path
+        assert APP / "qml/Main.qml" in sources
+        expected = native | set(sources) | {manifest, APP / "version"}
+        assert payload == expected, payload ^ expected
+        assert set(record["sha256"]) == {str(f) for f in payload - {manifest}}
+        for f in payload - {manifest}:
+            data = (root / f).read_bytes()
+            assert hashlib.sha256(data).hexdigest() == record["sha256"][str(f)], f
+            assert not data.startswith(b"MZ"), f
+            if f in native:
+                assert data.startswith(b"\x7fELF") and (root / f).stat().st_mode & 0o111
+                for marker in (b"Stress.exe", b"/usr/bin/wine", b"ryzen.rcc", b"msiextract"):
+                    assert marker not in data, (f, marker)
+            else:
+                data.decode("utf-8")
+                if f in sources:
+                    assert data == sources[f].read_bytes(), f
+        print(
+            f"Verified {len(payload)} files, including two native ELF binaries. No Windows payloads."
+        )
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("Pass one Debian package to verify.")
+    verify(Path(sys.argv[1]).resolve())

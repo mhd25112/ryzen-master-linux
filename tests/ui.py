@@ -1,6 +1,9 @@
-"""Run on an extracted build under the documented virtual display. No real workloads or writes."""
+"""Qt desktop integration with temporary storage, fixed sensors and blocked hardware access."""
 
-import os, sys, tempfile, json
+import json
+import os
+import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,26 +15,65 @@ for key in ("STATE", "CACHE", "CONFIG"):
 lib = root / "usr/lib/ryzen-master"
 sys.path[:0] = [
     str(Path(__file__).resolve().parents[1] / "app"),
-    str(lib / "python"),
-    str(root / "usr/lib/python"),
 ]
 import main
 
 main.HERE = lib
-from PySide6.QtCore import QTimer, QObject, Qt, QPoint
+main.stress.WORKER = lib / "rm-stress"
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
+from ui_tools import UI
 
-# Force offline mode for the isolated profile and thermal guard fixtures.
-with patch.object(main.tuning, "detection", return_value=(False, "Offline test")):
+
+class Sensors:
+    cpu = "Ryzen 7 9800X3D test fixture"
+    board = "Test fixture"
+    top = 5250
+    supported = True
+    power = "Balanced"
+    threads = list(range(16))
+    cores = [[i, i + 8] for i in range(8)]
+    chips = [0] * 8
+    rank = list(range(8))
+    frame = 0
+
+    def snapshot(self):
+        self.frame += 1
+        return dict(
+            peak=4200,
+            clock=[4200] * 8,
+            load=[6.5] * 8,
+            util=6.5,
+            avg=4200,
+            temp=52,
+            tempText="52 °C",
+            ccd=49.0,
+            mem=25,
+            total="32.0",
+            avail="24.0",
+            used="8.0",
+            ramtemp=None,
+            gputemp=None,
+            boost="Enabled",
+            power="Balanced",
+            driver="fixture",
+            epp="Balance",
+            cap=5250,
+        )
+
+    def temp(self):
+        return 52.0
+
+
+with (
+    patch.object(main.sensors, "Sensors", Sensors),
+    patch.object(main.tuning, "detection", return_value=(False, "Offline test")),
+):
     app, b, e = main.start()
 w = e.rootObjects()[0]
+ui = UI(w)
+obj, press = ui.obj, ui.press
 wait = QTest.qWait
-
-
-def click(x, y):
-    QTest.mouseMove(w, QPoint(x, y))
-    QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, QPoint(x, y))
-    wait(320)
 
 
 def shot(name):
@@ -44,52 +86,51 @@ def shot(name):
 def check():
     try:
         assert w.width() == 1328 and w.height() == 800
-        assert b.snap["peak"] > 0 and b.snap["temp"] is not None
-        assert len(b.s.cores) == 8
-        assert w.findChild(QObject, "activePage").property("item")
+        assert len(b.s.cores) == 8 and obj("activePage").property("visible")
         assert not b.saved and not b.running
-        click(1110, 23)
-        popup = w.findChild(QObject, "stressDialog")
-        assert popup.property("visible") and popup.property("iStressTestHardwareIndex") == 1
+        press("stressButton")
+        popup = obj("stressDialog")
+        assert popup.property("visible") and popup.property("workload") == 1
         shot("dialog")
         QTest.keyClick(w, Qt.Key_Escape)
-        wait(350)
+        wait(200)
         assert not popup.property("visible")
-        click(420, 26)
-        assert w.property("showEulaPopup")
+        press("tuningButton")
+        assert w.property("warningVisible")
         QTest.keyClick(w, Qt.Key_Return)
-        wait(380)
-        assert not w.property("showEulaPopup")
-        click(426, 194)
-        click(454, 475)
+        wait(300)
+        assert not w.property("warningVisible")
+        press("controlMode0")
+        press("controlMode1")
+        press("curveMode2")
+        press("curve0Down")
+        ui.number("pbo0", 125)
         shot("tuning")
-        click(650, 536)
-        click(594, 260)
-        QTest.keyClick(w, Qt.Key_A, Qt.ControlModifier)
-        for key in [Qt.Key_1, Qt.Key_2, Qt.Key_5, Qt.Key_Return]:
+        press("saveProfile")
+        assert obj("saveDialog").property("visible")
+        for key in [Qt.Key_D, Qt.Key_E, Qt.Key_M, Qt.Key_O, Qt.Key_Return]:
             QTest.keyClick(w, key)
-        wait(230)
-        click(940, 778)
-        click(600, 414)
-        for key in [Qt.Key_D, Qt.Key_E, Qt.Key_M, Qt.Key_O]:
-            QTest.keyClick(w, key)
-        click(754, 472)
+        wait(220)
+        assert not obj("alert").property("visible") and not obj("saveDialog").property("visible")
         saved = json.loads((main.STATE / "profiles.json").read_text())["demo"]
-        assert saved["mode"] == 1 and saved["curve"] == 2
+        assert saved["mode"] == 1 and saved["curve"] == 2, saved
         assert saved["per"] == [-1] + [0] * 7 and saved["limits"] == [125, 0, 0, 0, 0, 0], saved
-        click(653, 536)
-        click(355, 194)
-        click(375, 350)
-        click(337, 136)
-        click(260, 209)
-        assert "Loaded" in b.status
+        press("curve0Up")
+        press("controlMode0")
+        press("profileList")
+        shot("profile-picker")
+        QTest.keyClick(w, Qt.Key_Down)
+        QTest.keyClick(w, Qt.Key_Return)
+        wait(350)
+        assert "Loaded" in b.status, b.status
         assert saved == b.get_profile(1, 2, saved["linux"])
-        click(535, 24)
-        click(51, 151)
-        click(294, 24)
-        click(52, 217)
-        click(52, 90)
-        click(52, 155)
+        assert obj("curve0").property("value") == -1
+        press("settingsButton")
+        press("side1")
+        press("dashboardButton")
+        for side in (2, 0, 1):
+            press("side" + str(side))
+            assert w.property("panel") == side
         shot("back")
         # Verify the stream and dry UI using invented readings in a temporary test only.
         b._ready = True
@@ -127,8 +168,11 @@ def check():
 
 QTimer.singleShot(500, check)
 with (
-    patch.object(main.tuning, "call", side_effect=AssertionError("Power or SMU calls prohibited")),
+    patch.object(
+        main.tuning, "call", side_effect=AssertionError("Power or SMU calls prohibited")
+    ),
     patch.object(main.stress, "command", side_effect=AssertionError("Workloads prohibited")),
+    patch.object(main.sensors, "system_profile", return_value="Balanced"),
 ):
     rc = app.exec()
 e, w = None, None

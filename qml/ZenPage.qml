@@ -2,15 +2,12 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
 import QtQuick.Layouts
-import AouStyle 1.0
-import "../Common/Component"
-import "../Common/Window"
-import "../Common/Dialogs"
-
 Item {
     id: root
     objectName: "zenPage"
-    readonly property int page: settingsModel.zenIndex
+    property int page: 0
+    signal openPage(int index)
+    signal showResults()
     readonly property bool idle: !bridge.running && !bridge.busy && !zen.loading
     readonly property var titles: ["Live telemetry", "Memory timings", "Stability tests", "Tuning profiles", "Processor", "Diagnostics", "Compare recordings"]
     readonly property var traces: zen.history
@@ -36,9 +33,9 @@ Item {
     readonly property string log1: zen.recordings[logA.currentIndex] || ""
     readonly property string log2: logB.currentIndex ? zen.recordings[logB.currentIndex-1] || "" : ""
     readonly property color muted: "#b3b3b3"
-    readonly property color orange: AouStyle.orange
-    readonly property color surface: AouStyle.black32
-    readonly property color raised: AouStyle.black40
+    readonly property color orange: "#ff6922"
+    readonly property color surface: "#202020"
+    readonly property color raised: "#292929"
     readonly property color good: "#98d8b0"
 
     function refreshPage() {
@@ -93,10 +90,10 @@ Item {
         font.weight: Font.DemiBold
         Layout.topMargin: 3
     }
-    component Choice: SettingDropdown {
+    component Choice: Picker {
         Layout.preferredWidth: 155
         Layout.preferredHeight: 35
-        backgroundColor: AouStyle.black48
+        backgroundColor: "#323232"
         currentIndex: 0
         opacity: enabled ? 1 : 0.55
         onMenuClicked: function(i){currentIndex=i}
@@ -161,10 +158,10 @@ Item {
             }
         }
     }
-    CustomFlickableWindow {
+    ScrollPane {
         id: flick
         anchors.fill: parent
-        contentWidth: parent.width-28
+        contentWidth: width-18
         contentHeight: body.implicitHeight+24
         ColumnLayout {
             id: body
@@ -185,11 +182,11 @@ Item {
                     text: zen.sampleTime ? zen.sampleTime : "Waiting for telemetry"
                     color: root.muted
                 }
-                LinuxButton {
+                ActionButton {
                     visible: (root.page !== 0 && root.page !== 2) || (root.page === 0 && !zen.sampleTime)
-                    strCaption: root.page === 0 ? "Read CPU" : "Refresh"
-                    bButtonEnabled: root.idle
-                    onButtonReleased: root.page === 0 ? bridge.readSMU() : root.refreshPage()
+                    text: root.page === 0 ? "Read CPU" : "Refresh"
+                    enabled: root.idle
+                    onClicked: root.page === 0 ? bridge.readSMU() : root.refreshPage()
                 }
             }
             Hint {
@@ -333,13 +330,13 @@ Item {
                     Choice { id: interval; menuModel: ["250 ms","500 ms","1 second","2 seconds"]; currentIndex:2; enabled: !zen.recording }
                     Choice { id: duration; menuModel: ["10 seconds","1 minute","5 minutes","15 minutes","1 hour"]; currentIndex:1; enabled: !zen.recording }
                     Item { Layout.fillWidth:true }
-                    LinuxButton { strCaption: "Recordings"; onButtonReleased: settingsModel.zenIndex=6 }
-                    LinuxButton {
+                    ActionButton { text: "Recordings"; onClicked: root.openPage(6) }
+                    ActionButton {
                         objectName: "zenRecord"
-                        bButtonEnabled: zen.recording || (bridge.ready && !!zen.sampleTime)
-                        strCaption: zen.recording ? "Stop recording" : "Start recording"
-                        strBgColor: zen.recording ? AouStyle.ruby : root.orange
-                        onButtonReleased: {
+                        enabled: zen.recording || (bridge.ready && !!zen.sampleTime)
+                        text: zen.recording ? "Stop recording" : "Start recording"
+                        fill: zen.recording ? "#b7373d" : root.orange
+                        onClicked: {
                             if (zen.recording) zen.stopRecord()
                             else zen.record(format.currentIndex,[10,60,300,900,3600][duration.currentIndex],[250,500,1000,2000][interval.currentIndex])
                         }
@@ -474,12 +471,12 @@ Item {
                         Rectangle { Layout.fillWidth:true; height:1; color:"#393939" }
                         RowLayout {
                             Hint { text:bridge.running ? bridge.progress : bench.summary; color:"white"; font.weight:Font.Medium }
-                            LinuxButton {
+                            ActionButton {
                                 objectName:"reviewBench"
-                                strCaption:bridge.running ? "Stop test" : "Review test"
-                                strBgColor:bridge.running ? AouStyle.ruby : root.orange
-                                bButtonEnabled:bridge.running || (root.idle && bridge.ready && bench.total<=3600)
-                                onButtonReleased: { if (bridge.running) bridge.stopTest(); else confirmBench.open() }
+                                text:bridge.running ? "Stop test" : "Review test"
+                                fill:bridge.running ? "#b7373d" : root.orange
+                                enabled:bridge.running || (root.idle && bridge.ready && bench.total<=3600)
+                                onClicked: { if (bridge.running) bridge.stopTest(); else confirmBench.open() }
                             }
                         }
                     }
@@ -488,8 +485,8 @@ Item {
                 RowLayout {
                     Heading { text:"Last test" }
                     Item { Layout.fillWidth:true }
-                    LinuxButton { strCaption:"Test reports"; onButtonReleased: zen.folder("tests") }
-                    LinuxButton { strCaption:"All results"; onButtonReleased:{ settingsModel.iSelectedIndex=1; commonModel.handleTabSwitch(3) } }
+                    ActionButton { text:"Test reports"; onClicked: zen.folder("tests") }
+                    ActionButton { text:"All results"; onClicked:root.showResults() }
                 }
                 Hint { visible: !root.result.result; text:"No results" }
                 ColumnLayout {
@@ -524,15 +521,15 @@ Item {
                 RowLayout {
                     Layout.fillWidth:true
                     spacing:10
-                    LinuxButton {
+                    ActionButton {
                         objectName:"captureProfile"
-                        strCaption:"Save live profile"
-                        strBgColor:root.orange
-                        bButtonEnabled:root.idle && bridge.ready
-                        onButtonReleased:zen.request("capture","")
+                        text:"Save live profile"
+                        fill:root.orange
+                        enabled:root.idle && bridge.ready
+                        onClicked:zen.request("capture","")
                     }
-                    LinuxButton { strCaption:"Import TOML"; bButtonEnabled:root.idle; onButtonReleased:importFile.open() }
-                    LinuxButton { strCaption: "Profiles folder"; onButtonReleased: zen.folder("profiles") }
+                    ActionButton { text:"Import TOML"; enabled:root.idle; onClicked:importFile.open() }
+                    ActionButton { text: "Profiles folder"; onClicked: zen.folder("profiles") }
                     Item { Layout.fillWidth:true }
 
                 }
@@ -547,10 +544,10 @@ Item {
                         currentIndex:Math.max(0,zen.profileFiles.indexOf(root.selectedFile))
                         onMenuClicked:function(i){root.selectedFile=zen.profileFiles[i]}
                     }
-                    LinuxButton {
-                        strCaption:"Compare to CPU"
-                        bButtonEnabled:root.idle && bridge.ready && zen.profileFiles.length>0
-                        onButtonReleased:zen.request("diff",zen.profileFiles[profilePicker.currentIndex])
+                    ActionButton {
+                        text:"Compare to CPU"
+                        enabled:root.idle && bridge.ready && zen.profileFiles.length>0
+                        onClicked:zen.request("diff",zen.profileFiles[profilePicker.currentIndex])
                     }
                 }
                 ColumnLayout {
@@ -561,7 +558,7 @@ Item {
                         Layout.bottomMargin:10
                         Heading { text:root.profile.identical ? "Matches CPU" : "Profile differences"; color:root.profile.identical?root.good:"white" }
                         Item { Layout.fillWidth:true }
-                        LinuxButton { strCaption:"Copy CO and PBO to Tuning"; bButtonEnabled:root.idle && !!root.profile.staged; onButtonReleased:zen.stage() }
+                        ActionButton { text:"Copy CO and PBO to Tuning"; enabled:root.idle && !!root.profile.staged; onClicked:zen.stage() }
                     }
                     DataRow { title:"Setting"; entries:["Running processor","TOML profile"]; header:true; visible:!!root.profile.diffs?.length }
                     Repeater {
@@ -636,10 +633,10 @@ Item {
                 RowLayout {
                     Layout.fillWidth:true
                     spacing:10
-                    LinuxButton { strCaption:"Import recording"; bButtonEnabled:root.idle; onButtonReleased:importFile.open() }
-                    LinuxButton { strCaption:"Open folder"; onButtonReleased:zen.folder("recordings") }
+                    ActionButton { text:"Import recording"; enabled:root.idle; onClicked:importFile.open() }
+                    ActionButton { text:"Open folder"; onClicked:zen.folder("recordings") }
                     Item { Layout.fillWidth:true }
-                    LinuxButton { strCaption:"Live telemetry"; onButtonReleased:settingsModel.zenIndex=0 }
+                    ActionButton { text:"Live telemetry"; onClicked:root.openPage(0) }
                 }
                 Hint {
                     visible: !zen.recordings.length && !zen.loading
@@ -672,13 +669,13 @@ Item {
                                 onMenuClicked:function(i){root.secondLog=i ? zen.recordings[i-1] : ""}
                             }
                         }
-                        LinuxButton {
+                        ActionButton {
                             Layout.alignment:Qt.AlignBottom
                             objectName:"compareRuns"
-                            strCaption:root.log2 ? "Compare" : "Analyze"
-                            strBgColor:root.orange
-                            bButtonEnabled:!zen.loading && root.log1!==root.log2
-                            onButtonReleased:zen.analyze(root.log1,root.log2)
+                            text:root.log2 ? "Compare" : "Analyze"
+                            fill:root.orange
+                            enabled:!zen.loading && root.log1!==root.log2
+                            onClicked:zen.analyze(root.log1,root.log2)
                         }
                     }
                     Hint { visible:!!root.log2 && root.log1===root.log2; text:"Select two different recordings."; color:"#ffb47e" }
@@ -689,8 +686,8 @@ Item {
                         RowLayout {
                             Layout.bottomMargin:10
                             Hint { text:zen.stats.summary||""; color:"white" }
-                            LinuxButton { strCaption:"Export A to XML"; strTooltip:"Phoronix XML includes hardware identifiers."; bButtonEnabled:!zen.loading; onButtonReleased:zen.request("export",root.log1) }
-                            LinuxButton { visible:!!root.log2; strCaption:"Export B to XML"; strTooltip:"Phoronix XML includes hardware identifiers."; bButtonEnabled:!zen.loading; onButtonReleased:zen.request("export",root.log2) }
+                            ActionButton { text:"Export A to XML"; hint:"Phoronix XML includes hardware identifiers."; enabled:!zen.loading; onClicked:zen.request("export",root.log1) }
+                            ActionButton { visible:!!root.log2; text:"Export B to XML"; hint:"Phoronix XML includes hardware identifiers."; enabled:!zen.loading; onClicked:zen.request("export",root.log2) }
                         }
                         DataRow {
                             title:"Reading"
@@ -719,14 +716,14 @@ Item {
                     Layout.fillWidth:true
                     Heading { text: root.health.kernel ? "Kernel  " + root.health.kernel : "System checks" }
                     Item { Layout.fillWidth:true }
-                    LinuxButton { strCaption:"Reports folder"; onButtonReleased:zen.folder("reports") }
-                    LinuxButton {
-                        strCaption:"Save report"
-                        strTooltip:"Reports may include hardware identifiers."
+                    ActionButton { text:"Reports folder"; onClicked:zen.folder("reports") }
+                    ActionButton {
+                        text:"Save report"
+                        hint:"Reports may include hardware identifiers."
                         objectName:"saveReport"
-                        strBgColor:root.orange
-                        bButtonEnabled:root.idle
-                        onButtonReleased:zen.request("report","")
+                        fill:root.orange
+                        enabled:root.idle
+                        onClicked:zen.request("report","")
                     }
                 }
                 Readings { entries:root.health.fields||[]; columns:body.width>1040 ? 5 : 3 }
@@ -773,19 +770,16 @@ Item {
         fileMode: Dialogs.FileDialog.OpenFile
         onAccepted: zen.importData(profile ? "profile" : "recording",importFile.selectedFile)
     }
-    SimpleTextDialog {
+    Prompt {
         id: confirmBench
         objectName: "confirmBench"
         dialogTitle: "Run stability test?"
         dialogText: bench.summary + "\n\nSave your work first. An unstable system may crash. The test stops at 85 °C Tctl or on sensor loss."
         dialogWidth: 530
         dialogButtons: ["Run test","Cancel"]
-        bIsRightButtonGradient:false
-        dialogButtonColor:AouStyle.orange
         onModalDialogButtonClicked:function(i) {
             close()
             if (i===0) bridge.runZenTest(workload.currentIndex,bench.scope,bench.seconds,bench.passes,bench.percent)
         }
-        onEscapeKeyPressed:close()
     }
 }

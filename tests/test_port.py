@@ -1,17 +1,14 @@
 """Offline tests. No subprocess, firmware operation or CPU workload is permitted."""
 
 import json
-from pathlib import Path
-import tempfile
 import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "app"))
-import extract
-import resources
 import sensors
 import stress
 import tuning
@@ -41,14 +38,18 @@ class Offline(unittest.TestCase):
         self.addCleanup(block.stop)
         self.p = dict(mode=1, linux=1, curve=2, per=[-1] + [0] * 7, all=-2, limits=[125, 0, 0, 0])
 
-    def test_unrecognized_binaries_are_rejected(self):
-        with tempfile.TemporaryDirectory() as td:
-            bad = Path(td) / "new.exe"
-            bad.write_bytes(b"MZ")
+    def test_native_workloads(self):
+        with patch.object(stress, "available", return_value="native"):
+            self.assertEqual(
+                stress.command(0, 60, None, [0, 1]), [str(stress.WORKER), "mixed", "60", "all"]
+            )
+            self.assertEqual(stress.command(1, 1, 0, [0, 1])[1:], ["cpu", "1", "0"])
+            self.assertEqual(stress.command(2, 600, 1, [0, 1])[1:], ["ram", "600", "1"])
+
+    def test_missing_worker(self):
+        with patch.object(stress, "available", return_value=""):
             with self.assertRaises(ValueError):
-                extract.extract(bad, Path(td))
-            with self.assertRaises(ValueError):
-                resources.unpack(bad, Path(td))
+                stress.command(1, 1, None, [0, 1])
 
     def test_shape_and_types(self):
         for k, v in (
@@ -164,7 +165,9 @@ class Offline(unittest.TestCase):
     def test_failed_preview_cannot_write(self):
         for error in (dict(operations=[]), dict(applied=True), dict(dry_run=False)):
             with patch.object(
-                tuning, "call", side_effect=[json.dumps(state()), json.dumps({**PREVIEW, **error})]
+                tuning,
+                "call",
+                side_effect=[json.dumps(state()), json.dumps({**PREVIEW, **error})],
             ) as call:
                 with self.assertRaises(ValueError):
                     tuning.execute("co", self.p, GROUPS)
@@ -201,19 +204,32 @@ class Offline(unittest.TestCase):
         self.assertEqual(sensors.busy({}, {}, "cpu"), 0)
 
     def test_stress_outcome(self):
-        ok = "CPU Stress Test return code: 0\r\n"
+        ok = json.dumps(dict(passed=True, workers=4, rounds=40))
         self.assertTrue(stress.passed(0, ok))
-        for rc, msg in [
-            (1, ok),
-            (0, "startup only"),
-            (0, "Stress testing error\n" + ok),
-            (0, "CPU Stress Test return code: 1"),
-        ]:
-            self.assertFalse(stress.passed(rc, msg))
+        self.assertFalse(stress.passed(1, ok))
+        for result in (
+            [],
+            {},
+            {"passed": True},
+            {"passed": 1, "workers": 1, "rounds": 4},
+            dict(passed=False, workers=4, rounds=40),
+            dict(passed=True, workers=4, rounds=3),
+            dict(passed=True, workers=False, rounds=1),
+        ):
+            self.assertFalse(stress.passed(0, json.dumps(result)))
+        self.assertFalse(stress.passed(0, "interrupted"))
 
     def test_invalid_test_inputs(self):
         with patch.object(stress, "available", return_value="simulated"):
-            for args in ((3, 1, 0), (1, 0, 0), (1, 601, 0), (1, 1, 2)):
+            for args in (
+                (3, 1, 0),
+                (1, 0, 0),
+                (1, 601, 0),
+                (1, 1, 2),
+                (True, 1, 1),
+                (1, 1, False),
+                (1, 1.0, 0),
+            ):
                 with self.assertRaises(ValueError):
                     stress.command(*args, [0, 1])
 

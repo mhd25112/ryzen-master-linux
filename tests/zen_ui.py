@@ -3,7 +3,12 @@
 All state is temporary. Never allow settings writes, real workloads, or root.
 """
 
-import sys, os, tempfile, traceback, time, json
+import json
+import os
+import sys
+import tempfile
+import time
+import traceback
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree
@@ -14,12 +19,15 @@ temp = tempfile.TemporaryDirectory()
 for key in ("STATE", "CACHE", "CONFIG"):
     os.environ["XDG_" + key + "_HOME"] = str(Path(temp.name) / key)
 lib = root / "usr/lib/ryzen-master"
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "app"), str(lib / "python")]
+sys.path[:0] = [
+    str(Path(__file__).resolve().parents[1] / "app"),
+]
 import main
-from PySide6.QtCore import QTimer, QObject, Qt, QPoint, QPointF, QUrl
+from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
 from PySide6.QtTest import QTest
 
 main.HERE = lib
+main.stress.WORKER = lib / "rm-stress"
 real_call = main.tuning.call
 
 
@@ -40,7 +48,9 @@ def reads_only(args, **kwargs):
             "report",
             "record",
         }
-        or any(arg in args for arg in ("test", "apply", "--yes", "--allow-extreme", "--direct-smn"))
+        or any(
+            arg in args for arg in ("test", "apply", "--yes", "--allow-extreme", "--direct-smn")
+        )
         or ("set" in args and not (args[1:3] == ["memory", "set"] and "--dry-run" in args))
     ):
         raise AssertionError(args)
@@ -67,10 +77,10 @@ def until(f, timeout=5):
         wait(30)
 
 
-def obj(name):
-    o = w.findChild(QObject, name)
-    assert o is not None, name
-    return o
+from ui_tools import UI
+
+ui = UI(w)
+obj, press = ui.obj, ui.press
 
 
 def click(x, y):
@@ -79,15 +89,8 @@ def click(x, y):
     wait(200)
 
 
-def press(name):
-    item = obj(name)
-    assert item.isVisible() and item.isEnabled(), name
-    pos = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
-    click(round(pos.x()), round(pos.y()))
-
-
 def page(i):
-    click(48, 90 + 64 * i)
+    press("side" + str(i))
     assert obj("zenPage").property("page") == i
     until(lambda: not zen.loading)
 
@@ -144,7 +147,9 @@ def check():
         alternate = Path(temp.name) / "comparison.toml"
         alternate.write_text(
             re.sub(
-                r"ppt_w = (\d+)", lambda m: "ppt_w = " + ("151" if m[1] == "150" else "150"), copied
+                r"ppt_w = (\d+)",
+                lambda m: "ppt_w = " + ("151" if m[1] == "150" else "150"),
+                copied,
             )
         )
         zen.importData("profile", QUrl.fromLocalFile(str(alternate)))
@@ -176,7 +181,9 @@ def check():
         zen.request("export", zen.logs[0])
         until(lambda: not zen.loading)
         assert len(list((zen.root / "recordings").glob("pts-*.xml"))) == 1
-        zen.importData("recording", QUrl.fromLocalFile(str(zen.root / "recordings" / zen.logs[0])))
+        zen.importData(
+            "recording", QUrl.fromLocalFile(str(zen.root / "recordings" / zen.logs[0]))
+        )
         until(lambda: not zen.loading)
         assert len(zen.logs) == 3 and len(zen.statsData.get("names", [])) == 1, zen.message
         page(0)
@@ -185,11 +192,30 @@ def check():
         press("settingsButton")
         shot("Settings")
         press("tuningButton")
-        assert w.property("showEulaPopup")
+        assert w.property("warningVisible")
         QTest.keyClick(w, Qt.Key_Return)
         wait(390)
         assert bridge.igpuAvailable
+        press("useCurrent")
         shot("Tuning")
+
+        def preview(button, kind):
+            press(button)
+            assert obj("reviewDialog").property("visible") and bridge.pending[0] == kind
+            QTest.keyClick(w, Qt.Key_Escape)
+            wait(180)
+            assert not bridge.pending and not bridge.busy
+
+        # Stage each group through the real controls, then cancel every review.
+        press("pbo0Down" if bridge.limits[0].value("staged") > 45 else "pbo0Up")
+        preview("reviewMode", "pbo")
+        press("useCurrent")
+        press("curve0Down" if bridge.smuOffsets[0] > -35 else "curve0Up")
+        preview("reviewCurve", "co")
+        press("curveMode1")
+        ui.number("curve0", -1 if any(x != -1 for x in bridge.smuOffsets) else 0)
+        preview("reviewCurve", "co")
+        press("useCurrent")
         v = bridge.igpuValue
         obj("gpuCurve").setProperty("value", -1 if v != -1 else 0)
         press("gpuReview")
@@ -197,7 +223,7 @@ def check():
         QTest.keyClick(w, Qt.Key_Escape)
         wait(280)
         assert not bridge.pending and not bridge.busy
-        click(53, 150)
+        press("side1")
         until(lambda: not bridge.busy)
         editor = bridge.ram
         assert len(editor.base) == 30 and not editor.draft, editor.status
@@ -209,18 +235,16 @@ def check():
         direction = 1 if cl < editor.base[ident].high else -1
         step = direction * editor.base[ident].step
         target = editor.base[clock].choices[editor.base[clock].choices.index(freq) - 1]
-        click(651, 307 if direction == 1 else 320)
+        press("ram" + str(ident) + ("Up" if direction == 1 else "Down"))
         assert editor.draft == {ident: cl + step}
-        click(651, 320 if direction == 1 else 307)
+        press("ram" + str(ident) + ("Down" if direction == 1 else "Up"))
         assert not editor.draft
-        click(590, 212)
-        QTest.keyClick(w, Qt.Key_A, Qt.ControlModifier)
-        for digit in str(target):
-            QTest.keyClick(w, getattr(Qt, "Key_" + digit))
-        QTest.keyClick(w, Qt.Key_Return)
-        wait(200)
+        ui.number("ram" + str(clock), target)
         assert editor.draft == {clock: target}
-        click(651, 307 if direction == 1 else 320)
+        press("ram" + str(ident) + ("Up" if direction == 1 else "Down"))
+        press("settingsButton")
+        press("tuningButton")
+        assert editor.draft == {clock: target, ident: cl + step}
         press("reviewRAM")
         until(lambda: obj("ramReview").property("visible"))
         assert editor.review is not None
@@ -229,7 +253,7 @@ def check():
         assert editor.review is None
         press("discardRAM")
         assert not editor.draft
-        click(651, 307 if direction == 1 else 320)
+        press("ram" + str(ident) + ("Up" if direction == 1 else "Down"))
         assert editor.draft == {ident: cl + step}
         press("discardRAM")
         assert not editor.draft and not (editor.root / "last-request.json").exists()
@@ -258,14 +282,16 @@ def check():
         ):
             assert bridge.runZenTest(0, 1, 1, 1, 0)
             until(lambda: not bridge.running)
-            assert zen.test["result"] == "Completed" and bridge.history[0]["result"] == "Completed"
+            assert (
+                zen.test["result"] == "Completed" and bridge.history[0]["result"] == "Completed"
+            )
             QTest.keyClick(w, Qt.Key_Escape)
             wait(240)
             for value in [None, 85.0]:
                 with patch.object(bridge.s, "temp", return_value=value):
                     assert not bridge.runZenTest(0, 1, 1, 1, 0) and not bridge.running
         print(
-            "PASS • 7 pages, CSV/JSONL/XML, stop, comparison, import, export, report, profiles, iGPU cancel, RAM edit/review/discard, synthetic test and guard",
+            "PASS • 7 pages, CSV/JSONL/XML, stop, comparison, import, export, report, profiles, CO/PBO/iGPU cancel, RAM edit/review/discard, synthetic test and guard",
             flush=True,
         )
         app.exit(0)

@@ -1,38 +1,25 @@
-# Build and verify the Debian package
+# Build and verify Ryzen Master
 
-The tested target is Pop!_OS 26.04 on x86-64 with the distribution’s CPython 3.14, matching development headers and a working desktop. Allow at least 2 GB of free space. Run the build as your regular user.
+The target is Pop!_OS 26.04 on x86-64 with CPython 3.14. The entire application builds locally from the files in this repository. [Prebuilt packages](https://github.com/mhd25112/ryzen-master-linux/releases) are available.
 
-## Dependencies
+## Build from source
 
 ```sh
-sudo apt install git make gcc dpkg-dev desktop-file-utils msitools python3-dev python3-venv \
-  libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
-/usr/bin/python3 --version
+sudo apt install git make gcc dpkg-dev desktop-file-utils python3-dev
 git clone https://github.com/mhd25112/ryzen-master-linux.git
 cd ryzen-master-linux
-```
-
-If you downloaded the source archive, extract it and open its directory in place of the last two commands. The application embeds CPython and links against `libpython3.14`. Check the system Python version before building. The Makefile creates `.venv` and installs the two Linux wheels pinned in [requirements-build.txt](requirements-build.txt). An internet connection is needed the first time unless the wheels are already available locally.
-
-To run the unit tests without Ryzen hardware, a display, a driver or AMD software, use `make test`. A separate CPython 3.14 installation can run this target with `make test PYTHON=/path/to/python3.14`.
-
-## Package
-
-Obtain [AMD Ryzen Master 3.1.2.5621](https://www.amd.com/en/products/software/ryzen-master.html) from AMD. The extractor accepts only the installer matching the [release notes](https://www.amd.com/en/resources/support-articles/release-notes/RN-RYZEN-MASTER-3-1-2.html).
-
-| Input | SHA-256 |
-| --- | --- |
-| `amd_ryzen_master_3.1.2.5621.exe` | `d77e40677c81e4492a60d05b945b4c87bbca4d268fc7d89a8c040c2b139fed4a` |
-
-```sh
-make deb
-sudo apt install ./dist/ryzen-master-linux_3.1.2.5621-4_amd64.deb
+make verify
+sudo apt install ./dist/ryzen-master-linux_3.1.2.5621-5_amd64.deb
 ryzen-master --check
 ```
 
-The default installer location is `~/Downloads/amd_ryzen_master_3.1.2.5621.exe`. For another path, use `make deb INSTALLER="/path/to/amd_ryzen_master_3.1.2.5621.exe"`. The build runs the unit tests, checks the installer, extracts its resources without running Windows Setup and produces a local `.deb` in `dist/`. Keep the installer, generated package and extracted assets local. See [component notices](licenses/COMPONENTS.md).
+For a source archive, extract it and open the project directory in place of the clone step. The build runs as your regular user. `make deb` only builds the package. `make verify` also unpacks it, checks the file list and SHA-256 hashes, compares the interface sources and assets with the checkout and verifies that both executables are Linux ELF binaries. The build needs no downloads once the build tools are installed.
 
-The desktop entry opens `/usr/bin/ryzen-master` directly. The ELF loads the application modules, its Qt libraries and the adapted resources without using the build directory. The app runs as a regular user and requests authorization for reviewed changes through Polkit.
+The `.deb` depends on the distribution’s Python, PySide6 and Qt Quick packages. Install with `apt` so it can resolve those dependencies. The desktop entry runs `/usr/bin/ryzen-master` directly. [native.c](native.c) embeds CPython using an isolated interpreter and [build.py](build.py) compiles the application modules into the executable. QML, icons and the native worker install to `/usr/lib/ryzen-master/`.
+
+### Upgrading
+
+Install the updated package over the previous one. The package manager removes the legacy resource bundle, bundled Qt runtime and AMD stress payload. The user profile directory remains `~/.local/state/ryzen-master-5621/` unless `XDG_STATE_HOME` overrides it. The installation does not modify your firmware settings or delete your original installer.
 
 ## Firmware support
 
@@ -53,49 +40,38 @@ ryzen-master --check-smu
 ryzen-master --check-ram
 ```
 
-The optional power profile control uses System76 Power. AMD’s original stress workload uses Steam Proton Experimental or Wine inside Bubblewrap. The Qt desktop and ZenSMU tools run natively.
+The optional power profile control uses System76 Power. The dashboard, native CPU and memory checks and offline profile editor work independently of ZenSMU.
 
-## Inspect the port
+## Testing
 
-The build checks the two MSI packages, the embedded Ryzen Master executable and six stress files. [resources.py](resources.py) recovers 106 Qt Quick files and 120 PNG images from the exact PE build. [adapt.py](adapt.py) and [patches](patches/) connect AMD’s pages to the Linux host. Some Windows-only pages remain inactive in the resource tree.
-
-Use fresh directories for `--keep` and `--inspect`. The verification script checks every resource inside the compiled Qt bundle against both the original and adapted trees.
+After installing the package, use `make test` for the offline tests. The UI tests use a fixed virtual display, temporary user state and a separate Qt Test dependency.
 
 ```sh
+sudo apt install python3-pyside6.qttest xvfb xauth
 make test
-.venv/bin/python -B build.py "$HOME/Downloads/amd_ryzen_master_3.1.2.5621.exe" \
-  --out dist --work build --keep unpacked --inspect inspection
-/usr/bin/python3 -B tests/verify.py unpacked inspection
-./unpacked/usr/bin/ryzen-master --check
+make ui
+dpkg -V ryzen-master-linux
 ```
 
-To review the changes to a page, run the command below. A status of 1 means that `diff` found differences.
+The offline UI test provides fixed sensor data. It checks the warning and stress dialogs, editing and reloading a profile, tab changes, telemetry loss and thermal cutoffs. The GitHub workflow also builds and installs the package and runs the desktop diagnostic in a fresh Ubuntu 26.04 container.
+
+For the read-only integration test, use the tested 9800X3D configuration with ZenSMU and both DDR5 channels available. It expects the specific set of 30 verified AOD parameters. The test records samples, imports temporary profiles, reviews and cancels CPU and RAM changes, and substitutes fixture data for the workload process.
 
 ```sh
-diff -u --strip-trailing-cr inspection/amd/Qml/CPU/CPUTuningPage.qml inspection/linux/Qml/CPU/CPUTuningPage.qml
-```
-
-The package records input and output hashes in `/usr/lib/ryzen-master/provenance.json`. Timestamps in Qt archives and package metadata can vary between builds.
-
-## UI tests
-
-These checks use temporary user state and a fixed virtual display. They need a working desktop stack, Linux sensors and the eight-core test configuration. The first test simulates the firmware connection. The second requires the live ZenSMU driver and compatible hardware. It reads sensors, records samples, imports and exports temporary files and cancels the iGPU and RAM reviews. Both tests block real tuning changes and substitute test data for workload results.
-
-```sh
-sudo apt install xvfb xauth
-export QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1
-xvfb-run -a -s '-screen 0 1680x1050x24' /usr/bin/python3 -B tests/ui.py unpacked
-xvfb-run -a -s '-screen 0 1680x1050x24' /usr/bin/python3 -B tests/zen_ui.py unpacked
+QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1 \
+  xvfb-run -a -s '-screen 0 1680x1050x24' /usr/bin/python3 tests/zen_ui.py /
 ```
 
 ## Source map
 
 | Source | Role |
 | --- | --- |
-| [native.c](native.c) and [native_build.py](native_build.py) | Initialize the embedded interpreter, compile the ELF and package the application and its desktop entry |
-| [main.py](app/main.py), [sensors.py](app/sensors.py) and [stress.py](app/stress.py) | Supply Qt properties and slots, Linux sensor readings and AMD stress process handling |
-| [tuning.py](app/tuning.py) | Check processor identity and core mapping, validate requests, preview changes and compare firmware readback |
-| [ZenPage.qml](patches/ZenPage.qml) and [zen.py](app/zen.py) | Adapt the [ZenSMU views](https://github.com/brauliobo/zensmu/tree/v0.13.9/crates/zensmu-gui/src/views), handle local files and compare recordings |
-| [ram.py](app/ram.py) | Match [AOD memory parameters](https://github.com/brauliobo/zensmu/blob/v0.13.9/crates/zensmu-core/src/ops/memory/aod.rs) to live readings from each DDR5 channel and feed AMD’s memory editor |
+| [Main.qml](qml/Main.qml) and [Dashboard.qml](qml/Dashboard.qml) | Desktop window, navigation, live gauges, core filters and per-core load |
+| [CpuPage.qml](qml/CpuPage.qml), [RamPage.qml](qml/RamPage.qml) and [NumberField.qml](qml/NumberField.qml) | Profile controls, typed edits, firmware steps and review dialogs |
+| [main.py](app/main.py) and [sensors.py](app/sensors.py) | Linux sensor readings, Qt properties and slots, review and test lifecycle |
+| [tuning.py](app/tuning.py) | Processor and topology checks, Curve Optimizer and PBO previews and readback |
+| [ram.py](app/ram.py) | Match [AOD memory parameters](https://github.com/brauliobo/zensmu/blob/v0.13.9/crates/zensmu-core/src/ops/memory/aod.rs) to live DDR5 channel readings |
+| [ZenPage.qml](qml/ZenPage.qml) and [zen.py](app/zen.py) | Adapt [ZenSMU views](https://github.com/brauliobo/zensmu/tree/v0.13.9/crates/zensmu-gui/src/views), record samples, compare runs, and handle diagnostics |
+| [stress.c](stress.c) and [stress.py](app/stress.py) | Bounded native workload, CPU affinity, memory pattern verification, argument and result checks |
 
-ZenSMU supplies the firmware interface, native stress algorithms and recording formats through its separate CLI. See the [upstream license](licenses/ZenSMU-LICENSE).
+See [component notices](licenses/COMPONENTS.md) for software dependencies and attribution.

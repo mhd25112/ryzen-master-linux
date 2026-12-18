@@ -1,6 +1,6 @@
 /* Native, non-privileged host for the embedded Linux Ryzen Master modules.
  * Application bytecode is frozen at build time. No shell or external Python
- * process is started. Qt is shared from the private application directory.
+ * process is started. Qt is provided by the distribution.
  */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
@@ -31,7 +31,7 @@ int main(int argc, char **argv)
     p = strrchr(root, '/');
     if (!p) return fail("Invalid installation.");
     *p = 0;
-    if (snprintf(runtime, sizeof runtime, "%s/lib/ryzen-master/python", root) >= (int)sizeof runtime)
+    if (snprintf(runtime, sizeof runtime, "%s/lib/python3/dist-packages", root) >= (int)sizeof runtime)
         return fail("Private library path too long.");
     PyImport_FrozenModules = modules;
     PyPreConfig pre;

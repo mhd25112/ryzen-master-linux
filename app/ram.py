@@ -1,9 +1,15 @@
 """Granite Ridge DDR5 editor. Firmware AOD only, no raw SMN access."""
 
-import json, os, datetime, tempfile, threading
+import datetime
+import json
+import os
+import tempfile
+import threading
 from dataclasses import dataclass
-from PySide6.QtCore import QObject, Signal, Property, Slot
-import zen, tuning
+
+import tuning
+import zen
+from PySide6.QtCore import Property, QObject, Signal, Slot
 
 # Restrict writes to known AOD Set methods with independent UMC readback.
 # Never take a method identifier or a firmware command from an input file.
@@ -208,7 +214,8 @@ def description(base, changes):
         return str(v)
 
     return "\n".join(
-        f"{SPEC[k][1]}      {value(k, base[k].current)} → {value(k, v)}" for k, v in changes.items()
+        f"{SPEC[k][1]}      {value(k, base[k].current)} → {value(k, v)}"
+        for k, v in changes.items()
     )
 
 
@@ -246,7 +253,9 @@ def apply(groups, base, changes, path):
         description=description(base, changes),
     )
     store(path, journal)
-    done = json.loads(tuning.call([tuning.PK, tuning.ZEN, *args, "--yes", "--json"], timeout=None))
+    done = json.loads(
+        tuning.call([tuning.PK, tuning.ZEN, *args, "--yes", "--json"], timeout=None)
+    )
     if (
         done.get("applied") is not True
         or done.get("dry_run") is not False
@@ -319,34 +328,28 @@ class Editor(QObject):
                     continue
                 rows.append(
                     dict(
-                        iConfigID=ident,
-                        strDisplayName=label,
-                        strTooltip="Memory clock"
+                        ident=ident,
+                        label=label,
+                        hint="Memory clock"
                         if ident == MCLK
                         else "Power down (0 off, 1 on)"
                         if ident == 0x20025
                         else label,
-                        varTuningVal=self.draft.get(ident, f.current),
+                        staged=self.draft.get(ident, f.current),
                         current=f.current,
-                        strUnitsTuning="MHz" if ident == MCLK else "",
-                        iDataType=1,
-                        strUnitsMetrics="",
-                        varlDataBuffer=list(f.choices),
-                        bReadBufferValues=bool(f.choices),
-                        varMinValue=f.low,
-                        varMaxValue=f.high,
-                        varStepSize=f.step,
-                        bMemMappingReq=False,
-                        bBufferListInReverseOrder=False,
-                        iDecimalPrecision=0,
+                        unit="MHz" if ident == MCLK else "",
+                        choices=list(f.choices),
+                        minimum=f.low,
+                        maximum=f.high,
+                        step=f.step,
                     )
                 )
             if rows:
                 result.append(
                     dict(
                         generation=self.generation,
-                        strMemoryControlGroupName=title,
-                        listMemoryControl=rows,
+                        title=title,
+                        items=rows,
                     )
                 )
         return result

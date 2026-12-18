@@ -1,11 +1,9 @@
 # Components
 
-The source repository includes the Linux host, adaptation code and screenshots of the running application. AMD Ryzen Master is AMD’s product. This independent project has no affiliation with AMD.
+This independent project targets AMD Ryzen processors. AMD Ryzen Master is AMD’s product. AMD has no affiliation with this project.
 
-The build uses your copy of the AMD Ryzen Master 3.1.2.5621 installer. The generated package contains AMD interface resources and the AMD stress engine. It installs AMD’s notices, license and readme under `/usr/share/doc/ryzen-master-linux/`. Keep the generated package and extracted files local.
+The Linux interface follows the workflows of the earlier port of AMD Ryzen Master 3.1.2.5621. The current source tree contains its own QML components, SVG icons and CPU and memory worker. No AMD installer, extracted QML, images, stress engine, Windows libraries or Windows drivers are included or required.
 
-The Linux GUI loads the unmodified Qt libraries supplied with [PySide6-Essentials 6.11.1](https://pypi.org/project/PySide6-Essentials/6.11.1/) and [Shiboken6 6.11.1](https://pypi.org/project/shiboken6/6.11.1/). See the LGPL-3 and GPL-3 texts in the generated package and upstream [Qt sources](https://download.qt.io/archive/qt/6.11/6.11.1/) and [Qt for Python sources](https://download.qt.io/official_releases/QtForPython/pyside6/). The shared libraries are installed in /usr/lib/ryzen-master/python. They can be replaced with ABI-compatible Qt libraries in an extracted package.
+The [ZenSMU](https://github.com/brauliobo/zensmu/tree/v0.13.9) integration adapts the upstream views under the MIT license. See `ZenSMU-LICENSE` in this directory. The separate upstream ZenSMU package supplies the CLI and the kernel driver.
 
-Archive format references for the extractor include [ISx](https://github.com/lifenjoiner/ISx) and the [ras-commander extractor](https://github.com/gpt-cmdr/ras-commander/blob/main/containers/hecras-unsteady/extract_installer.py). Their license texts accompany this file.
-
-The ZenSMU controls adapt [ZenSMU v0.13.9](https://github.com/brauliobo/zensmu/tree/v0.13.9) under the MIT license. See ZenSMU-LICENSE. The CLI and DKMS driver are supplied by the separate upstream zensmu package.
+The desktop dynamically loads [Qt for Python](https://doc.qt.io/qtforpython-6/), Qt Quick and CPython from the distribution. Its package manager supplies those libraries and their respective notices. On Pop!_OS, see `/usr/share/doc/` for the installed component licenses.

@@ -1,13 +1,26 @@
 #!/usr/bin/python3
-"""Host AMD Ryzen Master's embedded Qt Quick pages on Linux."""
+"""Native Linux host for Ryzen Master."""
 
-import csv, datetime, json, os, sys, threading, time, re, tempfile
+import csv
+import datetime
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
 from pathlib import Path
-from PySide6.QtCore import QObject, Property, QTimer, QResource, Signal, Slot, QUrl, QProcess
-from PySide6.QtGui import QGuiApplication, QIcon, QDesktopServices
-from PySide6.QtQml import QQmlApplicationEngine, QQmlPropertyMap, qmlRegisterSingletonType
+
+import ram
+import sensors
+import stress
+import tuning
+import zen
+from PySide6.QtCore import Property, QObject, QProcess, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtQml import QQmlApplicationEngine, QQmlPropertyMap
 from PySide6.QtQuickControls2 import QQuickStyle
-import sensors, stress, tuning, zen, ram
 
 HERE = (
     Path(sys.executable).resolve().parent.parent / "lib/ryzen-master"
@@ -46,12 +59,9 @@ class Bridge(QObject):
     cpu = const("cpu", str)
     top = const("top", int)
     board = const("board", str)
-    hardware = const("hardware")
+    version = const("version", str)
     gauges = Property("QVariantList", lambda self: self.data["gauges"], notify=gaugeListChanged)
-    chips = const("chips")
-    systemGroups = const("systemGroups")
-    memoryGroups = const("memoryGroups")
-    controls = const("controls")
+    cores = const("cores")
     limits = const("limits")
     offsets = const("offsets")
     allOffsets = const("allOffsets")
@@ -74,7 +84,7 @@ class Bridge(QObject):
     scope = Property(int, lambda self: self._scope, notify=change)
 
     def node(self, **kw):
-        obj = QQmlPropertyMap.create(self)
+        obj = QQmlPropertyMap(self)
         for key, val in kw.items():
             obj.insert(key, val)
         self.nodes.append(obj)
@@ -98,7 +108,6 @@ class Bridge(QObject):
         self._status = ""
         self.last_notice = ""
         self.notice_since = 0
-        self.filter = 0
         self.saved = load(STATE / "profiles.json", {})
         self._history = load(STATE / "runs.json", [])[:100]
         self.pollSMU = False
@@ -112,31 +121,12 @@ class Bridge(QObject):
             cpu=s.cpu,
             board=s.board,
             top=s.top or 6000,
-            engineName=stress.available() or "Wine or Bubblewrap missing",
+            engineName=stress.available() or "Worker unavailable",
+            version=(HERE / "version").read_text().strip(),
             modeIndex=sensors.MODES.index(power) if power in sensors.MODES else 1,
             modeAvailable=power in sensors.MODES,
             threadChoices=["All threads"] + ["Logical CPU " + str(i) for i in s.threads],
         )
-        data["hardware"] = [
-            self.node(
-                strName=name,
-                strShortName=short,
-                iIndex=i,
-                iType=t,
-                strImagePath="qrc:/Img/" + short.lower() + "-icon.png",
-                strImagePathSelected="qrc:/Img/" + short.lower() + "-icon-selected.png",
-                bHardwareOverclockable=(t == 2 or (t == 4 and self.s.supported)),
-                bHardwareModified=False,
-                bIsHardwareCompatible=True,
-                bShowHardwareNotCompatible=False,
-                strHardwareNotCompatible="",
-                iHardwareView=1,
-                strHardwareHighlightColor="#ff671f",
-            )
-            for i, (name, short, t) in enumerate(
-                [("CPU + RAM", "System", 1), ("CPU", "CPU", 2), ("RAM", "RAM", 4)]
-            )
-        ]
         self.values = {}
         desc = [
             (
@@ -165,155 +155,41 @@ class Bridge(QObject):
             ("gputemp", "Radeon GPU", "°C", 100, 1, "#f56965", "AMDGPU edge temperature"),
         ]
         for k, name, unit, mx, precision, color, tip in desc:
-            if z[k] is None:
-                continue
-            self.values[k] = self.node(
-                name=name,
-                strLiveStatusCompName=name,
-                bLiveStatusCPUCompVisible=True,
-                bLiveStatusSystemCompVisible=True,
-                dLiveStatusCompMinimumVal=0,
-                dLiveStatusCompMaximumVal=mx,
-                strLiveStatusCompTooltip=tip,
-                bLiveStatusCompTooltipMinMaxVisible=False,
-                dLiveStatusCompCurrentVal=z[k],
-                iLiveStatusCompPrecision=precision,
-                strLiveStatusCompValueUnit=unit,
-                strLiveStatusCompColor=color,
-                iLiveStatusCompCurrentLimitVal=0,
-                strLiveStatusCompLimitUnit="",
-            )
+            if z[k] is not None:
+                self.values[k] = self.node(
+                    label=name,
+                    maximum=mx,
+                    hint=tip,
+                    amount=z[k],
+                    decimals=precision,
+                    unit=unit,
+                    accent=color,
+                )
         data["gauges"] = list(self.values.values())
-        self.coreRows = []
-        data["chips"] = []
         ranks = sorted(set(s.rank), reverse=True)
-        for i, group in enumerate(s.cores):
-            rank = ranks.index(s.rank[i])
-            icon = (
-                ["goldenstar-icon", "sliverstar-icon"][rank]
-                if rank < 2 and len(ranks) > 1
-                else None
+        self.coreRows = data["cores"] = [
+            dict(
+                number=i,
+                ccd=list(dict.fromkeys(s.chips)).index(s.chips[i]),
+                threads=" / ".join(map(str, group)),
+                preference=ranks.index(s.rank[i]) + 1 if len(ranks) > 1 else 0,
+                rank=s.rank[i],
             )
-            self.coreRows.append(
-                self.node(
-                    iCCDNumber=list(dict.fromkeys(s.chips)).index(s.chips[i]),
-                    iDispCoreNumber=i,
-                    iPhyCoreNumber=i,
-                    coreTypeLabel="",
-                    coreTypeTooltip="",
-                    bMetricsCoreEnabled=True,
-                    bMetricsCoreVisible=True,
-                    bCoreActive=True,
-                    iEffectiveSpeed=z["clock"][i],
-                    strCorePerformanceImg="qrc:/Img/" + icon + ".png" if icon else "",
-                    strTooltipInfo=f"Logical CPUs {group}  •  CPPC rank {s.rank[i]}",
-                )
-            )
-        for i, c in enumerate(dict.fromkeys(s.chips)):
-            ccx = self.node(
-                iCCXNumber=0,
-                listCCXCoreModel=[row for j, row in enumerate(self.coreRows) if s.chips[j] == c],
-            )
-            data["chips"].append(
-                self.node(
-                    iCCDNumber=i,
-                    listCCXModel=[ccx],
-                    bCCDMetricsVisible=True,
-                    bCCDMetricsSelectionPanelEnable=True,
-                    bMetricsLCMDisabled=False,
-                )
-            )
-        self.ctrl = {
-            k: self.node(strCompName=n, strCompValueUnit=u, strCompCurrentVal=str(z[k]))
-            for k, n, u in (
-                ("boost", "CPU Boost", ""),
-                ("cap", "Frequency Limit", "MHz"),
-                ("power", "Power profile", ""),
-            )
-        }
-        data["controls"] = list(self.ctrl.values())
-        self.memRows = {
-            k: self.node(
-                strDisplayName=n,
-                strUnitsMetrics=u,
-                strMetricsVal=str(z[k]),
-                strTooltip=n,
-                bMetricsVisible=True,
-            )
-            for k, n, u in [
-                ("total", "Total usable", "GiB"),
-                ("used", "In use", "GiB"),
-                ("avail", "Available", "GiB"),
-                ("ramtemp", "DIMM sensor", "°C"),
-            ]
-            if z[k] != None
-        }
-        data["memoryGroups"] = [
-            self.node(
-                bIsMemoryControlMetricsExpanded=True,
-                strMemoryControlGroupName="System memory",
-                bMemoryControlMetricsVisible=True,
-                listMemoryControl=list(self.memRows.values()),
-            )
-        ]
-        self.sysData = [
-            self.node(currentLiveStatusModel=data["gauges"]),
-            self.node(
-                strDisplayKeyName="Profile",
-                strDisplayKeyValue=z["power"],
-                strDisplayToolTip="System76 Power",
-                strDisplayIconName="",
-            ),
-            self.node(strOCModeNameDashboard="Energy preference", strCurrentOcModeVal=z["epp"]),
-            self.node(
-                strEXPOModeTitle="",
-                strEXPOModeValue="",
-                bEXPOModeDashboardVisible=False,
-                strEXPOProfileTitle="",
-                strEXPOProfileValue="",
-                bEXPOProfileDashboardVisible=False,
-                strEXPOProfileActiveTitle="",
-                strEXPOProfileActiveValue="",
-                bEXPOProfileActiveDashboardVisible=False,
-                memoryClockObjSystem=self.memRows["used"],
-                fabricClockObjSystem=self.memRows["avail"],
-            ),
-        ]
-        data["systemGroups"] = [
-            self.node(
-                iSystemModelControlCompIndex=i,
-                bIsSystemModelControlCompExpanded=True,
-                strSystemModelControlCompName=n,
-                strSystemModelControlCompAdditionalText=t,
-                objSystemModelControlComp=self.sysData[i],
-            )
-            for i, (n, t) in enumerate(
-                [
-                    ("Gauges", ""),
-                    ("System", s.board),
-                    ("CPU", s.cpu),
-                    ("RAM", z["total"] + " GiB usable"),
-                ]
-            )
+            for i, group in enumerate(s.cores)
         ]
         data["limits"] = [
             self.node(
-                strCompName=key,
-                strCompValueUnit="°C" if unit == "C" else unit,
-                strCompTooltip=tip + f" • 0 to skip or {lo}–{hi} {unit}",
-                iCompMinimumVal=0,
-                iCompMaximumVal=hi,
-                iCompStepSize=1,
-                varCompTuningVal=0,
-                bCompSupported=True,
-                bCompVisible=True,
+                label=key,
+                unit="°C" if unit == "C" else unit,
+                hint=tip + f" • 0 to skip or {lo}–{hi} {unit}",
+                maximum=hi,
+                staged=0,
+                supported=True,
             )
             for key, unit, lo, hi, tag, tip in tuning.FIELDS
         ]
-        data["offsets"] = [
-            self.node(label=f"Core {i}", iCpuCoOffsetValTuning=0) for i in range(len(s.cores))
-        ]
-        data["allOffsets"] = [self.node(label="Offset Value", iCpuCoOffsetValTuning=0)]
+        data["offsets"] = [self.node(label=f"Core {i}", staged=0) for i in range(len(s.cores))]
+        data["allOffsets"] = [self.node(label="All cores", staged=0)]
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(1000)
@@ -325,28 +201,6 @@ class Bridge(QObject):
         self.zenTest = False
         if self.ready:
             QTimer.singleShot(0, self.readSMU)
-
-    @Slot(int)
-    def coreFilter(self, i):
-        self.filter = i
-        self.update_cores()
-
-    def update_cores(self):
-        for i, node in enumerate(self.coreRows):
-            v = self.snap["clock"][i]
-            active = self.snap["load"][i] >= 1
-            node.insert(
-                "bMetricsCoreVisible",
-                self.filter == 0
-                or (self.filter == 1 and self.s.rank[i] == max(self.s.rank))
-                or (self.filter == 2 and active),
-            )
-            node.insert("iEffectiveSpeed", v)
-            node.insert("bMetricsCoreEnabled", v > 0)
-            node.insert(
-                "strTooltipInfo",
-                f"Logical CPUs {self.s.cores[i]}  •  CPPC rank {self.s.rank[i]}  •  {self.snap['load'][i]:.1f}% busy",
-            )
 
     def tick(self):
         if self._status and not self.busy and not self.running:
@@ -360,30 +214,11 @@ class Bridge(QObject):
                 self.change.emit()
         self.snap = z = self.s.snapshot()
         for k, entry in self.values.items():
-            if z[k] is not None:
-                entry.insert("dLiveStatusCompCurrentVal", z[k])
-            else:
-                entry.insert("bLiveStatusCPUCompVisible", False)
-                entry.insert("bLiveStatusSystemCompVisible", False)
-        for k, entry in self.ctrl.items():
-            entry.insert("strCompCurrentVal", str(z[k]))
-        for k, entry in self.memRows.items():
-            entry.insert(
-                "strMetricsVal",
-                (
-                    f"{z[k]:.1f}"
-                    if k == "ramtemp" and z[k] != None
-                    else str(z[k] if z[k] != None else "—")
-                ),
-            )
-        self.sysData[1].insert("strDisplayKeyValue", z["power"])
-        self.sysData[2].insert("strCurrentOcModeVal", z["epp"])
-        self.update_cores()
+            entry.insert("amount", z[k] if z[k] is not None else -1)
         if self.running:
             elapsed = round(time.monotonic() - self.started)
             self._progress = (
                 f"{self.trial['test']}  •  {self.trial['scope']}  •  {elapsed} s elapsed"
-                + ("" if self.zenTest else " including Wine startup")
             )
             self.clocks.append(z["peak"])
         self.ticked.emit()
@@ -427,27 +262,19 @@ class Bridge(QObject):
                 continue
             if name not in self.more:
                 self.more[name] = self.node(
-                    name=name,
-                    strLiveStatusCompName=name,
-                    bLiveStatusCPUCompVisible=True,
-                    bLiveStatusSystemCompVisible=True,
-                    dLiveStatusCompMinimumVal=0,
-                    dLiveStatusCompMaximumVal=limit,
-                    strLiveStatusCompTooltip=help_text,
-                    bLiveStatusCompTooltipMinMaxVisible=True,
-                    dLiveStatusCompCurrentVal=val,
-                    iLiveStatusCompPrecision=1,
-                    strLiveStatusCompValueUnit=unit,
-                    strLiveStatusCompColor="#ff7c49",
-                    iLiveStatusCompCurrentLimitVal=0,
-                    strLiveStatusCompLimitUnit="",
+                    label=name,
+                    maximum=limit,
+                    hint=help_text,
+                    amount=val,
+                    decimals=1,
+                    unit=unit,
+                    accent="#ff7c49",
                 )
-            self.more[name].insert("dLiveStatusCompMaximumVal", limit)
-            self.more[name].insert("dLiveStatusCompCurrentVal", val)
+            self.more[name].insert("maximum", limit)
+            self.more[name].insert("amount", val)
         gauges = list(self.values.values()) + list(self.more.values())
         if self.data["gauges"] != gauges:
             self.data["gauges"] = gauges
-            self.sysData[0].insert("currentLiveStatusModel", gauges)
             self.gaugeListChanged.emit()
 
     def refreshPower(self):
@@ -492,9 +319,9 @@ class Bridge(QObject):
                 mode=mode,
                 linux=linux,
                 curve=curve,
-                per=[int(x.value("iCpuCoOffsetValTuning")) for x in self.offsets],
-                all=int(self.allOffsets[0].value("iCpuCoOffsetValTuning")),
-                limits=[int(x.value("varCompTuningVal")) for x in self.limits],
+                per=[int(x.value("staged")) for x in self.offsets],
+                all=int(self.allOffsets[0].value("staged")),
+                limits=[int(x.value("staged")) for x in self.limits],
             ),
             len(self.s.cores),
         )
@@ -522,10 +349,10 @@ class Bridge(QObject):
             name = list(self.saved)[i]
             p = tuning.validate(self.saved[name], len(self.s.cores))
             for row, v in zip(self.offsets, p["per"]):
-                row.insert("iCpuCoOffsetValTuning", v)
-            self.allOffsets[0].insert("iCpuCoOffsetValTuning", p["all"])
+                row.insert("staged", v)
+            self.allOffsets[0].insert("staged", p["all"])
             for row, v in zip(self.limits, p["limits"]):
-                row.insert("varCompTuningVal", v)
+                row.insert("staged", v)
             self._status = "Loaded “" + name + "”  •  Staged only"
             self.change.emit()
             return [p["mode"], p["curve"], p["linux"]]
@@ -543,8 +370,8 @@ class Bridge(QObject):
             valid = type(v) in (int, float) and v > 0
             display_unit = "°C" if unit == "C" else unit
             name = f"{key}    ·    {v:g} {display_unit}" if valid else key
-            row.insert("strCompName", name)
-            row.insert("bCompSupported", valid or not data)
+            row.insert("label", name)
+            row.insert("supported", valid or not data)
         for i, row in enumerate(self.offsets):
             row.insert("label", f"Core {i}    ·    {co[i]:d}" if co else f"Core {i}")
 
@@ -559,9 +386,9 @@ class Bridge(QObject):
             self.notify("The CPU has curve margins outside this editor's supported range.")
             return
         for row, v in zip(self.offsets, self._co):
-            row.insert("iCpuCoOffsetValTuning", v)
+            row.insert("staged", v)
         if len(set(self._co)) == 1:
-            self.allOffsets[0].insert("iCpuCoOffsetValTuning", self._co[0])
+            self.allOffsets[0].insert("staged", self._co[0])
         for row, (_, _, lo, hi, tag, _) in zip(self.limits, tuning.FIELDS):
             current = self._fields.get(tag)
             value = (
@@ -571,7 +398,7 @@ class Bridge(QObject):
                 and current == round(current)
                 else 0
             )
-            row.insert("varCompTuningVal", value)
+            row.insert("staged", value)
         self._status = "Current values loaded"
         self.change.emit()
 
@@ -630,7 +457,8 @@ class Bridge(QObject):
                         caption
                         + "   ·   Current → requested\n"
                         + "\n".join(
-                            "       ".join(reviewed[i : i + 2]) for i in range(0, len(reviewed), 2)
+                            "       ".join(reviewed[i : i + 2])
+                            for i in range(0, len(reviewed), 2)
                         )
                     )
                     if what == "co" and p["curve"] == 2:
@@ -715,13 +543,13 @@ class Bridge(QObject):
                 if (
                     first
                     and self._co
-                    and not any(row.value("iCpuCoOffsetValTuning") for row in self.offsets)
+                    and not any(row.value("staged") for row in self.offsets)
                     and all(-35 <= v <= 30 for v in self._co)
                 ):
                     for row, v in zip(self.offsets, self._co):
-                        row.insert("iCpuCoOffsetValTuning", v)
+                        row.insert("staged", v)
                     if len(set(self._co)) == 1:
-                        self.allOffsets[0].insert("iCpuCoOffsetValTuning", self._co[0])
+                        self.allOffsets[0].insert("staged", self._co[0])
                 self.pollSMU = any(
                     k in t for k in ("ppt_value_w", "edc_value_a", "tdc_value_a")
                 ) or bool(self.more)
@@ -774,7 +602,7 @@ class Bridge(QObject):
             self.notify("The test requires a working Tctl sensor below 85 °C.")
             return False
         if choice != 1 and float(self.snap["avail"]) < 4:
-            self.notify("Free more memory before running an AMD memory test.")
+            self.notify("Free more memory before running a memory test.")
             return False
         try:
             thread = self.s.threads[self._scope - 1] if self._scope else None
@@ -823,13 +651,14 @@ class Bridge(QObject):
         return self.beginTest(argv, temp)
 
     def beginTest(self, argv, temp):
+        self.trial["engine"] = "ZenSMU" if self.zenTest else "Native"
         self.trial["last_cpu_read"] = self.lastRead
         self.trial["snapshot"] = self._summary.replace("\n", "  •  ") if self.lastRead else ""
         self.started = time.monotonic()
         self.clocks = []
         self.peaktemp = temp
         self.stopReason = ""
-        self._progress = "Starting ZenSMU…" if self.zenTest else "Starting AMD Stress.exe…"
+        self._progress = "Starting ZenSMU…" if self.zenTest else "Starting stress test…"
         self.process = proc = QProcess(self)
         if not self.zenTest:
             proc.setProcessChannelMode(QProcess.MergedChannels)
@@ -879,7 +708,9 @@ class Bridge(QObject):
         self.process = None
         if self.zenTest:
             try:
-                ok = self.tools.finishBench(rc, output or diagnostics, self.stopReason, self.trial)
+                ok = self.tools.finishBench(
+                    rc, output or diagnostics, self.stopReason, self.trial
+                )
             except (ValueError, TypeError, KeyError, AttributeError) as ex:
                 ok = False
                 diagnostics += "\nUnable to parse ZenSMU response: " + str(ex)
@@ -908,7 +739,7 @@ class Bridge(QObject):
             (
                 "ZenSMU checks completed. See ZenSMU → Stability for details."
                 if self.zenTest
-                else "AMD CST returned 0. Longer testing may still uncover instability."
+                else "The worker completed its checks. Longer testing may still uncover instability."
             )
             if end == "Completed"
             else (
@@ -924,7 +755,9 @@ class Bridge(QObject):
         try:
             if not self._history:
                 return
-            path = STATE / ("runs-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".csv")
+            path = STATE / (
+                "runs-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".csv"
+            )
             with path.open("x", newline="") as f:
                 w = csv.DictWriter(
                     f, fieldnames=list(dict.fromkeys(k for item in self._history for k in item))
@@ -962,20 +795,16 @@ def start():
     QGuiApplication.setDesktopFileName("local.ryzenmaster.Linux")
     app = QGuiApplication(sys.argv[:1])
     QQuickStyle.setStyle("Basic")
-    if not QResource.registerResource(str(HERE / "ryzen.rcc")):
-        raise RuntimeError("Missing AMD resource bundle")
-    app.setWindowIcon(QIcon(":/Img/app-logo.png"))
-    qmlRegisterSingletonType(QUrl("qrc:/Qml/Common/Style/Style.qml"), "AouStyle", 1, 0, "AouStyle")
+    app.setWindowIcon(QIcon(str(HERE / "qml/icons/app.svg")))
     host = Bridge()
     app.aboutToQuit.connect(host.shutdown)
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("bridge", host)
     engine.rootContext().setContextProperty("zen", host.tools)
     engine.rootContext().setContextProperty("memTune", host.ram)
-    engine.rootContext().setContextProperty("enableUIAutomationFlag", True)
-    engine.load(QUrl("qrc:/Qml/PageHandler.qml"))
+    engine.load(QUrl.fromLocalFile(str(HERE / "qml/Main.qml")))
     if not engine.rootObjects():
-        raise RuntimeError("Cannot load AMD PageHandler")
+        raise RuntimeError("Cannot load the desktop interface.")
     return app, host, engine
 
 
@@ -1003,11 +832,15 @@ def main():
     app, host, engine = start()
     if len(sys.argv) > 1 and sys.argv[1] == "--check":
 
+        win = engine.rootObjects()[0]
+
         def check():
-            win = engine.rootObjects()[0]
             active = win.findChild(QObject, "activePage")
             success = bool(
-                active and active.property("item") and len(host.coreRows) and host.snap["peak"]
+                active
+                and active.property("visible")
+                and len(host.coreRows)
+                and host.snap["total"]
             )
             print(
                 json.dumps(
