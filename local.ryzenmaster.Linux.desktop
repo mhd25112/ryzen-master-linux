@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AMD Ryzen Master
+GenericName=CPU monitoring and tuning
+Exec=/usr/bin/ryzen-master
+Icon=local.ryzenmaster.Linux
+Terminal=false
+Categories=System;Monitor;
+Keywords=Ryzen;Master;AMD;CPU;PBO;Curve Optimizer;ZenSMU;
+StartupWMClass=local.ryzenmaster.Linux

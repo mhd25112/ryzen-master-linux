@@ -1,0 +1,38 @@
+# Generated package, input installer, unpacked MSI and proprietary resources
+/build/
+/dist/
+/unpacked/
+/inspection/
+/stage/
+/amd/
+/deps/
+*.deb
+*.exe
+*.dll
+*.msi
+*.sys
+*.rcc
+*.qrc
+*.AppImage
+/app/sources.json
+/app/stress/
+
+# Python and local tooling
+.venv/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.env
+.env.*
+.vscode/
+.idea/
+*~
+
+# Local device records
+/recordings/
+/reports/
+*.jsonl
+*.csv
+*.log
+*.toml
