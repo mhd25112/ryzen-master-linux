@@ -5,7 +5,8 @@ The tested target is Pop!_OS 26.04 on x86-64 with the distribution’s CPython 3
 ## Dependencies
 
 ```sh
-sudo apt install git make gcc dpkg-dev desktop-file-utils msitools python3-dev python3-venv
+sudo apt install git make gcc dpkg-dev desktop-file-utils msitools python3-dev python3-venv \
+  libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
 /usr/bin/python3 --version
 git clone https://github.com/mhd25112/ryzen-master-linux.git
 cd ryzen-master-linux

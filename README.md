@@ -43,7 +43,8 @@ The [source release](https://github.com/mhd25112/ryzen-master-linux/releases/lat
 On the tested distribution, place the installer in `~/Downloads`, then run the following from a terminal. Only the two `apt` steps require administrator rights.
 
 ```sh
-sudo apt install git make gcc dpkg-dev desktop-file-utils msitools python3-dev python3-venv
+sudo apt install git make gcc dpkg-dev desktop-file-utils msitools python3-dev python3-venv \
+  libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
 git clone https://github.com/mhd25112/ryzen-master-linux.git
 cd ryzen-master-linux
 make deb
